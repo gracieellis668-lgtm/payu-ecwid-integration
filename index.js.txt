@@ -1,0 +1,88 @@
+import express from "express";
+import fetch from "node-fetch";
+
+const app = express();
+app.use(express.json());
+
+// Load credentials from environment variables (you will set these on Render)
+const PAYU_CLIENT_ID = process.env.PAYU_CLIENT_ID;
+const PAYU_CLIENT_SECRET = process.env.PAYU_CLIENT_SECRET;
+const PAYU_POS_ID = process.env.PAYU_POS_ID;
+const PAYU_SECOND_KEY = process.env.PAYU_SECOND_KEY;
+const PAYU_API_URL = process.env.PAYU_API_URL || "https://secure.snd.payu.com"; // sandbox endpoint by default
+
+// Step 1: Get Access Token from PayU
+async function getAccessToken() {
+  const response = await fetch(`${PAYU_API_URL}/pl/standard/user/oauth/authorize`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: PAYU_CLIENT_ID,
+      client_secret: PAYU_CLIENT_SECRET
+    })
+  });
+
+  const data = await response.json();
+  if (!data.access_token) {
+    console.error("Failed to get PayU token:", data);
+    throw new Error("Could not get PayU access token");
+  }
+  return data.access_token;
+}
+
+// Step 2: Create Order in PayU
+app.post("/payu", async (req, res) => {
+  try {
+    const token = await getAccessToken();
+
+    // Example order payload for 1 PLN (PayU uses amount in grosz = 100 grosz = 1 PLN)
+    const orderPayload = {
+      notifyUrl: "https://yourserver.com/payu/notify", // Replace with your real deployed webhook URL
+      customerIp: "127.0.0.1",
+      merchantPosId: PAYU_POS_ID,
+      description: "Ecwid Test Order",
+      currencyCode: "PLN",
+      totalAmount: "100", // 1 PLN = 100 grosz
+      products: [
+        {
+          name: "Test Product",
+          unitPrice: "100",
+          quantity: "1"
+        }
+      ]
+    };
+
+    const response = await fetch(`${PAYU_API_URL}/api/v2_1/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(orderPayload)
+    });
+
+    const result = await response.json();
+
+    if (result.status.statusCode === "SUCCESS") {
+      return res.json({
+        redirectUrl: result.redirectUri // This is the URL Ecwid should redirect user to for payment
+      });
+    } else {
+      console.error("PayU order creation failed:", result);
+      return res.status(400).json({ error: result });
+    }
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Payment initialization failed" });
+  }
+});
+
+// Step 3: PayU Notification (Webhook)
+app.post("/payu/notify", (req, res) => {
+  console.log("PayU notification received:", req.body);
+  // Here you would call Ecwid API to mark order as PAID (optional for now)
+  res.sendStatus(200);
+});
+
+app.listen(3000, () => console.log("Server running on port 3000"));
